@@ -1,6 +1,6 @@
 ---
 name: app-store-connect
-description: Manage apps in App Store Connect with the app-store-connect CLI - versions, metadata, localizations, screenshots, builds, TestFlight, customer reviews, in-app purchases, subscriptions, pricing, sales and finance reports, and submitting for App Review. Use for any App Store Connect or TestFlight task.
+description: Manage apps in App Store Connect with the app-store-connect CLI - versions, metadata, localizations, screenshots, builds, TestFlight, Xcode Cloud workflows and builds, customer reviews, in-app purchases, subscriptions and offers, pricing, in-app events, custom product pages, Game Center, certificates and provisioning profiles, users, webhooks, sales, finance and analytics reports, and submitting for App Review. Use for any App Store Connect, TestFlight or Xcode Cloud task.
 ---
 
 # App Store Connect
@@ -14,15 +14,34 @@ which and stop. Never ask for, read or print the values.
 
 ## Flags
 
-- Lists take commas: `--filter-rating 1,2`. Booleans are `--uploaded` or `--no-uploaded`.
+- Lists in filters and lists of ids take commas: `--filter-rating 1,2`. Other lists in a `create`
+  or `update` repeat the flag: `--roles DEVELOPER --roles MARKETING`.
+- Booleans are `--uploaded` or `--no-uploaded`. JSON flags also take a file, as in
+  `--included @prices.json`.
 - `--sort=-uploadedDate` sorts descending; keep the `=`.
 - `--fields-builds version,uploadedDate` keeps output short, `--include build` adds related
   resources, and `--all` fetches every page.
 - Commands that link resources (`add-`, `remove-`, `replace-`, `set-`) take the other
   resource as `--id` and print nothing when they succeed.
 
-The commands below are complete, so run them without looking them up. For anything else, go
-from group to command to flags:
+The commands below are complete, so run them without looking them up. For other areas, first read
+the reference:
+
+| Task | Reference |
+| --- | --- |
+| Xcode Cloud: start builds, find out why one failed, logs, workflows | `references/xcode-cloud.md` |
+| In-app purchases, offer codes, promoted purchases | `references/in-app-purchases.md` |
+| Subscriptions, their prices and offers, retention messages, grace period | `references/subscriptions.md` |
+| App previews and other assets, in-app events, custom product pages, A/B tests, keywords, tags, nominations, App Clips | `references/store-page.md` |
+| Categories, age rating, App Review contact, encryption, countries, pre-orders, license, accessibility | `references/app-setup.md` |
+| Test information, public links, testers, tester feedback and crashes, uploading a build | `references/testflight.md` |
+| Bundle IDs, capabilities, certificates, devices, profiles, Apple Pay | `references/signing.md` |
+| Subscription and financial reports, analytics, performance, App Store diagnostics | `references/reports.md` |
+| Users and roles, sandbox testers, webhooks | `references/team.md` |
+| Game Center | `references/game-center.md` |
+| Background assets, web distribution, marketplaces | `references/distribution.md` |
+
+For anything else, go from group to command to flags:
 
 ```sh
 app-store-connect --help | grep -i subscription
@@ -30,11 +49,16 @@ app-store-connect subscriptions --help
 app-store-connect subscriptions create --help | grep -v -- --fields
 ```
 
+Where a group also exists with a higher version, such as `in-app-purchases-v2`, use that one. Help
+marks most deprecated commands with `(deprecated)`.
+
 ## Before changing anything
 
 Show the user what you will change and wait for a yes; one yes can cover a whole plan. Add
-`--dry-run` to see the exact request without sending it. Be explicit about what customers or
-testers will notice: submitting, releasing, prices, invitations, review answers, deletions.
+`--dry-run` to see the exact request without sending it; it does not check for missing required
+flags, and prints passwords and secrets too, so leave it out for those. Be explicit about what
+customers or testers will notice: submitting, releasing, prices, invitations, review answers,
+deletions.
 
 ## Find the app, version and build
 
@@ -74,7 +98,8 @@ app-store-connect app-store-versions list-app-store-version-localizations <versi
 app-store-connect app-store-version-localizations update <localization> --whats-new "..." --description "..." --keywords "a,b"
 ```
 
-An app's first version has no `--whats-new`. Name, subtitle and privacy policy URL belong to
+`--promotional-text` can also change on a live version, without review. An app's first version has
+no `--whats-new`. Name, subtitle and privacy policy URL belong to
 the app: `apps list-app-infos <app>`, `app-infos list-app-info-localizations <info>`, then
 `app-info-localizations update`.
 
@@ -94,21 +119,34 @@ Without a localization for the language, use `beta-build-localizations create --
 
 ## Screenshots
 
-A set holds the screenshots of one language and display size. `APP_IPHONE_67` is for 6.9 and
-6.7 inch iPhones, `APP_IPAD_PRO_3GEN_129` for 13 inch iPads.
+Upload an image once to the asset library of the app, then place it per language and group of
+devices. First get the library, the groups with their limits, and what is placed now:
 
 ```sh
-app-store-connect app-store-version-localizations list-app-screenshot-sets <localization> --include appScreenshots
-app-store-connect app-screenshot-sets create --app-store-version-localization <localization> --screenshot-display-type APP_IPHONE_67
-app-store-connect app-screenshots create --app-screenshot-set <set> --file-name home.png --file-size "$(wc -c < home.png)" | app-store-connect upload home.png
-app-store-connect app-screenshots update <id> --uploaded --source-file-checksum <sourceFileChecksum>
-app-store-connect app-screenshots delete <old screenshot>
+app-store-connect apps get-asset-library <app>
+app-store-connect app-asset-library-ref-data list --filter-placement-types APP_SCREENSHOT --fields-app-asset-library-ref-data placementTypes,placementProfileGroups,imageSpecs
+app-store-connect app-store-version-localizations list-placements <localization> --filter-placement-type APP_SCREENSHOT --include image --sort placementGroupPosition
 ```
 
-`upload` prints the `id` and `sourceFileChecksum` for the `update` after it. Upload in display
-order, check that every `assetDeliveryState` becomes `COMPLETE`, and only then delete the old
-ones; a set holds at most 10. Previews and other images work the same; leave the checksum out
-when the `--help` of their `update` does not list it.
+`placementTypes` maps each group, such as `IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE`, to the `imageSpecs`
+it accepts. The pixels must match exactly. Then, per image and per place:
+
+```sh
+app-store-connect app-asset-library-images create --asset-library <library> --category APP_SCREENSHOTS_AND_PREVIEWS --file-name home.png --file-size "$(wc -c < home.png)" | app-store-connect upload home.png
+app-store-connect app-asset-library-images update <image> --uploaded
+app-store-connect app-asset-library-images get <image> --fields-app-asset-library-images state,stateDetails,specId
+app-store-connect app-asset-library-placements create --placement-type APP_SCREENSHOT --placement-group <group> --image <image> --app-store-version-localization <localization>
+app-store-connect app-asset-library-placement-ordering-requests create --placement-group <group> --app-store-version-localization <localization> --ordered-placements <first>,<second>
+```
+
+`upload` prints the `id` for the `update` after it. Place an image once its `state` is
+`PREPARE_FOR_SUBMISSION`. To replace screenshots, wait until all new images have that state, then
+delete the old ones with `app-asset-library-placements delete <placement>`; a group holds at most
+10. When a language has no placements, its screenshots can still be in the older sets: see
+`references/store-page.md`.
+
+Uploads whose `update --help` lists `--source-file-checksum` also need the
+`sourceFileChecksum` that `upload` prints.
 
 ## Submit for App Review
 
@@ -125,6 +163,13 @@ gradual rollout, which starts by itself on release. Reuse a submission that is s
 `READY_FOR_REVIEW` in `apps list-review-submissions <app>`. Later: `review-submissions update
 <submission> --canceled` withdraws it, and `app-store-version-release-requests create
 --app-store-version <version>` releases an approved version.
+
+Pause a gradual rollout with `app-store-version-phased-releases update <phased release>
+--phased-release-state PAUSED`, continue it with `ACTIVE`, or give everyone the version with
+`COMPLETE`. `app-store-versions get-app-store-version-phased-release <version>` has its id.
+
+After a rejection, `review-submissions list-items <submission>` shows which item it is about; the
+reasons are only on the website.
 
 ## Customer reviews
 
@@ -157,5 +202,6 @@ countries follow the base territory.
 
 ## Not in the API
 
-Creating, transferring or deleting an app, the App Privacy questionnaire, and agreements, tax
-and banking. Send the user to https://appstoreconnect.apple.com for these.
+Creating, transferring or deleting an app, the App Privacy questionnaire, messages from App
+Review, the first in-app purchase of an app, API keys, and agreements, tax and banking. Send the
+user to https://appstoreconnect.apple.com for these.
